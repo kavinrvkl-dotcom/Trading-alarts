@@ -7,6 +7,15 @@ on:
     - cron: '*/5 4-7 * * 1-5'
     - cron: '0-20/5 8 * * 1-5'
   workflow_dispatch:
+    inputs:
+      send_test:
+        description: 'Send a Telegram test message and verify DhanHQ connection'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: write
@@ -32,6 +41,7 @@ jobs:
           DHAN_ACCESS_TOKEN: ${{ secrets.DHAN_ACCESS_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          SEND_TEST: ${{ github.event.inputs.send_test || 'false' }}
         run: python bot.py
 
       - name: Persist Daily Alert State
