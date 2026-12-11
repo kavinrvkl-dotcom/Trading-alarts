@@ -1,1 +1,43 @@
+name: Supertrend 50% Retest Scanner
 
+on:
+  schedule:
+    # Runs every 5 minutes during NSE market hours (09:15 to 14:20 IST = 03:45 to 08:50 UTC), Monday to Friday
+    - cron: '45-55/5 3 * * 1-5'
+    - cron: '*/5 4-7 * * 1-5'
+    - cron: '0-20/5 8 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Market Scanner
+        env:
+          DHAN_CLIENT_ID: ${{ secrets.DHAN_CLIENT_ID }}
+          DHAN_ACCESS_TOKEN: ${{ secrets.DHAN_ACCESS_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python bot.py
+
+      - name: Persist Daily Alert State
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add alert_state.json
+          git diff --staged --quiet || git commit -m "chore: update alert_state.json [skip ci]"
+          git push
