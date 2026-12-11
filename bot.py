@@ -15,6 +15,7 @@ DHAN_CLIENT_ID     = os.environ.get("DHAN_CLIENT_ID", "")
 DHAN_ACCESS_TOKEN  = os.environ.get("DHAN_ACCESS_TOKEN", "")
 TG_BOT_TOKEN       = os.environ.get("TG_BOT_TOKEN", "")
 TG_CHAT_ID         = os.environ.get("TG_CHAT_ID", "")
+SEND_TEST          = os.environ.get("SEND_TEST", "false").lower() == "true"
 
 STATE_FILE         = Path("alert_state.json")
 SYMBOLS_FILE       = Path("symbols.csv")
@@ -69,10 +70,10 @@ def save_state(state: dict):
 # ==========================================
 # 3. TELEGRAM ALERT SENDER
 # ==========================================
-def send_telegram(message: str):
+def send_telegram(message: str) -> bool:
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("[WARN] Telegram credentials missing. Message:\n", message)
-        return
+        return False
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": TG_CHAT_ID,
@@ -83,6 +84,8 @@ def send_telegram(message: str):
     resp = requests.post(url, json=payload, timeout=15)
     if not resp.ok:
         print(f"[ERROR] Telegram API failed: {resp.status_code} {resp.text}")
+        return False
+    return True
 
 
 # ==========================================
@@ -270,9 +273,8 @@ def evaluate_signal(symbol: str, df: pd.DataFrame, cpr_top: float, cpr_bot: floa
 
     vol_pass = (not USE_VOL) or (not has_vol) or (c1["volume"] >= c1["vol_sma"] * VOL_MULT)
 
-    c1_imp_ce = (c1["close"] > c1["open"]) and (c1["close"] > c1["st_val"]) and                 (c1_body >= c1["atr"] * C1_MIN_ATR) and (c1_body >= c1_range * C1_BODY_RATIO) and vol_pass
-
-    c1_imp_pe = (c1["close"] < c1["open"]) and (c1["close"] < c1["st_val"]) and                 (c1_body >= c1["atr"] * C1_MIN_ATR) and (c1_body >= c1_range * C1_BODY_RATIO) and vol_pass
+    c1_imp_ce = (c1["close"] > c1["open"]) and (c1["close"] > c1["st_val"]) and (c1_body >= c1["atr"] * C1_MIN_ATR) and (c1_body >= c1_range * C1_BODY_RATIO) and vol_pass
+    c1_imp_pe = (c1["close"] < c1["open"]) and (c1["close"] < c1["st_val"]) and (c1_body >= c1["atr"] * C1_MIN_ATR) and (c1_body >= c1_range * C1_BODY_RATIO) and vol_pass
 
     c2_holds_ce = (c2["close"] >= c1_mid) and (c2["low"] >= c1["low"])
     c2_holds_pe = (c2["close"] <= c1_mid) and (c2["high"] <= c1["high"])
@@ -325,12 +327,41 @@ def evaluate_signal(symbol: str, df: pd.DataFrame, cpr_top: float, cpr_bot: floa
 
 
 # ==========================================
-# 6. MAIN SCANNER LOOP
+# 6. TEST DIAGNOSTIC CHECK
+# ==========================================
+def run_test_check(now_ist: datetime):
+    print("[TEST MODE] Verifying Telegram & DhanHQ API connectivity...")
+    cpr_top, cpr_bot = fetch_prev_day_cpr("13", "IDX_I", "INDEX", now_ist)
+    df_nifty = fetch_intraday_5m("13", "IDX_I", "INDEX", now_ist)
+
+    dhan_ok = (not np.isnan(cpr_top)) and (not df_nifty.empty)
+    nifty_last = round(float(df_nifty.iloc[-1]["close"]), 2) if not df_nifty.empty else "N/A"
+    cpr_str = f"TC: {round(cpr_top, 2)} | BC: {round(cpr_bot, 2)}" if not np.isnan(cpr_top) else "Failed (Check Token)"
+
+    lines = [
+        "🧪 <b>TEST ALERT — Supertrend 50% Retest Scanner</b>",
+        f"🕒 <b>Time:</b> {now_ist.strftime('%Y-%m-%d %H:%M:%S IST')}",
+        f"📡 <b>DhanHQ API:</b> {'✅ Connected' if dhan_ok else '❌ Error (Check DHAN_ACCESS_TOKEN)'}",
+        f"📈 <b>NIFTY Last 5m Close:</b> {nifty_last}",
+        f"📐 <b>NIFTY Prev-Day CPR:</b> {cpr_str}",
+        f"⚙️ <b>Rules:</b> Max {MAX_TRADES_PER_DAY}/stock/day | Cutoff 14:15 IST | Target 0.7%",
+        "✅ <i>Telegram delivery confirmed!</i>",
+    ]
+    sent = send_telegram("\n".join(lines))
+    print(f"[TEST MODE] Telegram sent={sent}, DhanHQ connected={dhan_ok}")
+
+
+# ==========================================
+# 7. MAIN SCANNER LOOP
 # ==========================================
 def main():
     now_ist = datetime.now(IST)
     today_str = now_ist.strftime("%Y-%m-%d")
     print(f"[{now_ist.strftime('%Y-%m-%d %H:%M:%S IST')}] Starting Supertrend 50% Retest Scanner...")
+
+    if SEND_TEST:
+        run_test_check(now_ist)
+        return
 
     # Enforce 09:25 to 14:15 IST entry window (needs at least 2 closed 5m bars: 09:15 & 09:20)
     if now_ist.weekday() >= 5:
@@ -378,22 +409,16 @@ def main():
                 state["sent_keys"].append(dedup_key)
 
                 icon = "🟢" if sig["side"] == "CE" else "🔴"
-                msg = (
-                    f"{icon} <b>BUY {sig['side']} — {sym}</b> (Trade #{trade_num}/{MAX_TRADES_PER_DAY})
-"
-                    f"⏱ <b>Setup Confirmed:</b> {sig['c2_time']} IST bar
-"
-                    f"🎯 <b>Ref Entry:</b> {sig['entry']}
-"
-                    f"✅ <b>Target (0.7%):</b> {sig['tp']}
-"
-                    f"🛑 <b>Stop Loss:</b> {sig['sl']}
-"
-                    f"📊 <b>ADX(14):</b> {sig['adx']} | <b>VWAP:</b> {sig['vwap']}
-"
-                    f"⚠️ <i>Square off by 15:15 IST or on Supertrend flip</i>"
-                )
-                send_telegram(msg)
+                lines = [
+                    f"{icon} <b>BUY {sig['side']} — {sym}</b> (Trade #{trade_num}/{MAX_TRADES_PER_DAY})",
+                    f"⏱ <b>Setup Confirmed:</b> {sig['c2_time']} IST bar",
+                    f"🎯 <b>Ref Entry:</b> {sig['entry']}",
+                    f"✅ <b>Target (0.7%):</b> {sig['tp']}",
+                    f"🛑 <b>Stop Loss:</b> {sig['sl']}",
+                    f"📊 <b>ADX(14):</b> {sig['adx']} | <b>VWAP:</b> {sig['vwap']}",
+                    "⚠️ <i>Square off by 15:15 IST or on Supertrend flip</i>",
+                ]
+                send_telegram("\n".join(lines))
                 print(f"[ALERT SENT] {sym} {sig['side']} @ {sig['entry']}")
 
         except Exception as e:
